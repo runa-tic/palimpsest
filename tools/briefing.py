@@ -13,7 +13,7 @@ and your own content below it is preserved, as is any rolled-over task you ticke
 Usage (from vault root):  python tools/briefing.py
 """
 from __future__ import annotations
-import codecs, sys, re, random
+import codecs, os, sys, re, random, stat, tempfile
 from pathlib import Path
 from datetime import date, datetime
 
@@ -30,6 +30,7 @@ DAILY = VAULT / "Daily"
 NOTES = VAULT / "10 Notes"
 PROJECTS = VAULT / "20 Projects"
 CONVS = VAULT / "40 Resources" / "Claude Conversations"
+LOGS = Path(__file__).resolve().parent / "logs"   # gitignored, same filesystem as the vault
 START, END = "<!-- briefing:start -->", "<!-- briefing:end -->"
 # One well-formed block: a START with no other START before its END. A plain START.*?END ran from
 # an orphan START (its END deleted while editing) to the next block's END, and the refresh
@@ -310,6 +311,40 @@ def keep_ticks(block: str, old: str) -> str:
     return block[:new_s[0]] + "\n".join(lines or ["- *(none)*"]) + "\n" + block[new_s[1]:]
 
 
+def save(path: Path, text: str, errors: str = "strict") -> None:
+    """Write the note in one step: a temp file, then a rename over the note.
+
+    write_text empties the file before it fills it, so a run stopped between the two (a start
+    hook's time limit, a sync step's timeout) or a write that raised partway left the day's note
+    empty or cut short, and the next sync committed it. Now the note is at every instant the old
+    text whole or the new text whole. The temp file sits in the gitignored logs/ (the same
+    filesystem, so the rename is atomic) and is never named *.md: one a kill leaves behind is not
+    committed, shown in the vault, or read as a note. Text mode, as write_text, so each machine
+    writes the newlines it wrote before; and the mode a plain write leaves, the note's own or 0666
+    less the umask (mkstemp makes the file 0600)."""
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
+    LOGS.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(LOGS), prefix=f"briefing-{path.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors=errors) as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def main():
     today = date.today().isoformat()
     DAILY.mkdir(parents=True, exist_ok=True)
@@ -340,13 +375,15 @@ def main():
             # No well-formed block (never rendered, or a marker was deleted): add a fresh one and
             # leave any orphan marker, and everything around it, exactly as it is.
             txt = txt.rstrip() + "\n\n" + block + "\n"
-        # A strict write here raises after write_text has truncated the file: the note is emptied.
-        f.write_text(txt, encoding="utf-8", errors="surrogateescape")
+        # surrogateescape here too: a strict write raises on the bytes kept above, and the refresh
+        # would fail every run (with write_text it raised after the file was truncated, and the
+        # note was emptied).
+        save(f, txt, errors="surrogateescape")
         print(f"Refreshed briefing in Daily/{today}.md")
     else:
         header = f"---\ntype: daily\ndate: {today}\ntags:\n  - daily\n---\n\n# {date.today():%A, %B %d, %Y}\n\n"
         body = "\n\n## 📝 Log\n- \n"
-        f.write_text(header + block + body, encoding="utf-8")
+        save(f, header + block + body)
         print(f"Created Daily/{today}.md with briefing")
 
 if __name__ == "__main__":
