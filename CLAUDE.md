@@ -30,7 +30,9 @@ For any substantive question, search the vault first and ground your answer in i
   when the answer needs many notes at once rather than the best few.
 - **State before prose.** If the vault has a State ledger (`State/entities.json`), a question
   about where something runs, whether it is up, or which flag is set is answered from
-  `python tools/state.py show <entity>` first — `ask.py` does this hop itself. A note that
+  `python tools/state.py show <entity>` first — `ask.py` does this hop itself. Large entities
+  are summarised by default; use `python tools/state.py show <entity> <attr>` for one full
+  value or `--full` for everything. A note that
   restates state is evidence with a date, not the current value; when they disagree the newer
   dated fact wins and the note is what gets fixed. When something moves, restarts or changes
   hands, record it: `python tools/state.py add <entity> <attr> <value> --source "[[note]]"`
@@ -40,7 +42,9 @@ For any substantive question, search the vault first and ground your answer in i
 When the conversation produces something durable — a decision, an insight, a fact worth
 keeping — record it without being asked. Write an **atomic note** in `10 Notes/` (one idea,
 your own words, frontmatter from `Templates/Atomic Note.md`), then run
-`python tools/link_notes.py` to wire it into a map of content and its siblings. Keep it
+`python tools/link_notes.py` to wire it into a map of content and its siblings. A `[[wikilink]]`
+in a vault file names a vault note, never a machine-local memory entry — write the fact as a
+note and link that, or mention the entry in plain text. Keep it
 lightweight: two good notes beat ten noisy ones. Confirm before creating many at once.
 
 **3. Keep structure honest.**
@@ -95,13 +99,13 @@ stacked, so after one fix holds, re-test the whole path and say plainly what rem
   otherwise. `--mode lexical|embed`, `--no-rerank`, `--retrieve-only` (sources, no model call).
 - `rlm.py "q"` — the corpus as a variable in a sandboxed REPL; a root model slices it and fans
   sub-agents over the slices. For synthesis across many notes. Costs sub-agent calls.
-- `import_claude.py code` — pull in Claude Code conversations.
+- `import_claude.py code` / `import_agy.py all` — pull in Claude Code or Antigravity conversations.
 - `extract_notes.py` — distil atomic notes from conversations.
 - `extract_skills.py` — propose reusable skills into `Skills/_proposed/` (review + promote).
 - `link_notes.py` — auto-link notes lacking links into MOCs + siblings.
 - `maintenance.py` / `dedupe.py` / `weekly_review.py` — vault health, duplicate candidates, review.
 - `briefing.py` — fill today's daily note.
-- `state.py` — the State ledger: `show` / `add` / `retract` / `probe` / `lint` / `station`.
+- `state.py` — the State ledger: `show` (`<entity> [<attr>] [--full]`) / `add` / `retract` / `probe` / `lint` / `station`.
 - `vault_push.py` — commit content, rebase onto `push_remote`, push; `--pull-only` to catch up.
 - `sync.py` — run the whole pipeline.
 

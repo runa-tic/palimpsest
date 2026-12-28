@@ -6,8 +6,8 @@
 </h1>
 
 <p align="center">
-  <em>Conversations in, atomic notes out — a self-distilling Obsidian vault for Claude Code, and
-  several months of notes on everything that went wrong building it.</em>
+  <em>Conversations in, atomic notes out — a self-distilling Obsidian vault for Claude Code and
+  Antigravity, and several months of notes on everything that went wrong building it.</em>
 </p>
 
 <p align="center">
@@ -32,7 +32,10 @@ of content and its nearest siblings, proposes reusable **skills** — "when X, d
 into a review queue, regenerates a vault-health report, flags likely duplicate notes, writes a
 weekly review, and refreshes the daily briefing. A `SessionStart` hook feeds that briefing back
 in, so the next session opens already knowing what is stale, what rolled over, and what you
-were last working on.
+were last working on. Antigravity (`agy`) is supported alongside Claude Code as a second harness
+sharing the same vault, transcript format, State ledger, and retrieval/RLM stack: `GEMINI.md` maps
+the operating protocol, per-machine hooks (`hook_agy_start.py`, `hook_agy_stop.py`) mirror session
+open and live turn recording, and `import_agy.py` backfills transcripts when enabled.
 
 Two ways to ask it things. `ask.py` ranks every note twice — by keyword overlap and by a local
 multilingual embedding model — fuses the two rankings by rank position, feeds the best handful
@@ -205,17 +208,20 @@ harness does not ship generated notes, and `vault_push` will tell you it is skip
 
 ## Layout
 
-`tools/` holds the pipeline: `import_claude.py` and `hook_record.py` capture, `extract_notes.py`
-and `extract_skills.py` distil, `link_notes.py` wires, `maintenance.py`, `dedupe.py` and
-`weekly_review.py` report, `briefing.py` and `hook_session_start.py` close the loop, `ask.py`,
-`embed.py` and `rlm.py`/`rlm_worker.py` retrieve (`bench_retrieval.py` scores the first two),
-`state.py` keeps the State ledger, `vault_push.py` backs up and syncs machines,
+`tools/` holds the pipeline: `import_claude.py`, `hook_record.py`, `import_agy.py` and
+`hook_agy_stop.py` capture, `extract_notes.py` and `extract_skills.py` distil, `link_notes.py`
+wires, `maintenance.py`, `dedupe.py` and `weekly_review.py` report, `briefing.py`,
+`hook_session_start.py` and `hook_agy_start.py` close the loop, `agy_hooks_guard.py` (with
+`agy-hooks.example.json` as the per-machine template) guards Antigravity's hook config against
+drift, `ask.py`, `embed.py` and `rlm.py`/`rlm_worker.py` retrieve (`bench_retrieval.py` scores the
+first two), `state.py` keeps the State ledger, `vault_push.py` backs up and syncs machines,
 and `redact.py`, `scan_secrets.py` and `scan_pii.py`
 keep private strings out of git — in file names as well as contents. `tests/` holds
 regression scripts that need only the standard library and git, plus numpy for the three that drive embed.py (test_embed_pick_model.py, test_review_0930_retrieval.py, test_review_1002_embed.py; test_ask_rerank.py runs only with sentence-transformers installed and skips otherwise); most build throwaway git vaults, and none calls claude. `templates/` holds the note schemas. `CLAUDE.md` is
-the operating protocol (with `SETUP.md` holding the one-time onboarding, so it costs no
-context once configured) — the part that makes an agent behave like the vault's brain rather
-than a chatbot standing next to it.
+the operating protocol — the part that makes an agent behave like the vault's brain rather
+than a chatbot standing next to it (with `SETUP.md` holding the one-time onboarding, so it costs no
+context once configured). For Antigravity, `GEMINI.md` maps that contract and
+`.agents/rules/hook-guard.md` keeps agents off the per-machine hook config.
 
 ## Limitations, honestly
 
@@ -299,8 +305,17 @@ the full source vault: 0.78 English, 0.63 Russian, against 0.73 / 0.45 for e5-sm
 first index over a large vault takes hours on a laptop CPU; until it covers 95% of the vault,
 `ask.py` answers with the small model and says so, and the nightly sync builds the big one a
 slice at a time. Russian still trails English. The rerank adds about a second per question and a
-~0.5 GB model download on first use. None of this is a product; it is one person's working
-system, published because the failure log is more useful than the code.
+~0.5 GB model download on first use. Antigravity hooks (`hook_agy_start.py`, `hook_agy_stop.py`)
+have been proven on macOS; the Windows atomic-lockfile fallback is unit-tested in the suite and
+awaits a native Windows Antigravity run. Session openers (`hook_session_start.py`,
+`hook_agy_start.py`) cap their output under 9,500 chars and `ask.py` caps injected State ledger
+facts at 24,000 chars, each stating explicitly when trimmed. When the active interpreter lacks `sentence-transformers`, `ask.py` re-executes under another
+Python holding it (or the interpreter in `PALIMPSEST_EMBED_PYTHON`) only when the embedding index
+is ready (covering at least 95% of the vault); otherwise it prints a hint and answers by keyword
+rather than stalling mid-question. Setting `"require_dot": true` on an entity in
+`State/entities.json` keeps plain-word entity IDs from matching everyday prose in `ask.py` (the ID
+then matches only as `<id>.<attr>`, while aliases match normally). None of this is a product; it
+is one person's working system, published because the failure log is more useful than the code.
 
 ## Credit
 

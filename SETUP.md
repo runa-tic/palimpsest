@@ -134,3 +134,26 @@ Only if they work the vault from more than one machine, or want the agent to kno
   or a fact they state by hand with `python tools/state.py add`. Tell them what it is for: a
   fact about the present gets a date and a source, and the newest dated fact wins.
 
+## Optional: Antigravity (`agy`) integration
+
+Only if you also open this vault in Antigravity (`agy`). `GEMINI.md` and
+`.agents/rules/hook-guard.md` ship ready to use; local hooks are opt-in and configured per machine.
+
+- **Register local hooks:** copy `tools/agy-hooks.example.json` to `.agents/hooks.json` (and
+  adjust the Python path if needed). `.agents/hooks.json` is gitignored so each machine chooses
+  independently whether hooks are enabled and a pull never switches them on or off.
+- **Pin a reviewed copy:** save your reviewed `.agents/hooks.json` as
+  `tools/agy-hooks.reviewed.<platform>.json` (where `<platform>` is Python's `sys.platform`,
+  e.g. `darwin`, `win32`, `linux`). `tools/agy_hooks_guard.py` compares the live file against that
+  copy so `hook_agy_start.py` warns on drift at session start and `tools/maintenance.py` reports
+  it in Vault Health. `.agents/rules/hook-guard.md` keeps agents from editing the hook file, its
+  reviewed copies, or the hook state files.
+- **Nightly transcript import:** the Stop hook records top-level Antigravity turns live; to also
+  backfill Antigravity transcripts during `sync.py`, set `"import_agy": true` under `"steps"` in
+  `palimpsest.json` (off by default). `tools/import_agy.py all` imports conversations belonging to
+  this vault (`--all-projects` widens; `--brain-dir` or `AGY_BRAIN_DIR` overrides the transcript
+  directory).
+- **Immediate off switch:** create `tools/logs/agy-hooks.disabled` to disable both Antigravity
+  hooks immediately without editing `.agents/hooks.json`. Setting `PALIMPSEST_NO_HOOK=1` (or
+  `CLAUDE_BRAIN_NO_HOOK=1`) skips them for a single process.
+
