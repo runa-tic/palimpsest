@@ -84,6 +84,18 @@ def first_seen(task: str, today: str) -> str | None:
     return next((stem for stem, text in _notes_cache.items() if stem < today and key in text), None)
 
 
+def ticked_before(task: str, today: str) -> bool:
+    """True when an earlier daily note holds this task ticked (by the start of its text).
+
+    Each day's list is a copy of the day before's, so a tick counts only in the newest copy: a task
+    ticked in an earlier daily note where it was written still kept rolling forward as open and
+    overdue in the later copies. A tick anywhere in the chain closes it.
+    """
+    first_seen(task, today)                                   # fills _notes_cache
+    done = re.compile(r"(?m)^\s*- \[[xX]\] " + re.escape(canon(task)[:60]))
+    return any(stem < today and done.search(text) for stem, text in (_notes_cache or {}).items())
+
+
 def stale_mark(task: str, today: str) -> str:
     """The mark for an open task, or "": the day it names has passed (a leading date, or "by
     <date>"), or it has been in the daily notes for OLD_AFTER_DAYS or more."""
@@ -242,7 +254,7 @@ def memory_nudge() -> str | None:
 
 def build_block() -> str:
     today = date.today().isoformat()
-    tasks = open_tasks(recent_daily(today))
+    tasks = [t for t in open_tasks(recent_daily(today)) if not ticked_before(t, today)]
     lines = [START, f"## 🌅 Briefing — {date.today():%A, %B %d}", ""]
     lines.append("### ↩️ Rolled-over tasks")
     lines += [f"- [ ] {t}{stale_mark(t, today)}" for t in tasks] if tasks else ["- *(none)*"]
@@ -306,6 +318,8 @@ def keep_ticks(block: str, old: str) -> str:
     today = date.today().isoformat()
     def remark(line: str) -> str:
         text = canon(TASK_LINE.match(line).group(1))
+        if line[3] == " " and ticked_before(text, today):     # ticked in an older copy: closed here too
+            return "- [x] " + text
         return line[:6] + text + ("" if line[3] in "xX" else stale_mark(text, today))
     lines = [remark(l) for l in lines]
     return block[:new_s[0]] + "\n".join(lines or ["- *(none)*"]) + "\n" + block[new_s[1]:]

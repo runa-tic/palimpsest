@@ -32,7 +32,9 @@ TMP_DIR = Path(__file__).resolve().parent / "logs"   # gitignored, same filesyst
 
 # ---------- helpers ----------
 
-INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# [ ] # ^ are legal in file names but break an Obsidian [[wikilink]] to the file: brackets leave
+# links unresolvable, and "#" or "^" reads as a heading or block link.
+INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\[\]#^]')
 
 # Noise produced by the CLI that isn't real conversation:
 NOISE = [
@@ -97,7 +99,7 @@ def title_stem(title: str) -> str:
     "redacted": the mark's brackets, next to the "]]" that closes a [[wikilink]] to the note, are
     what breaks the link, and atomic notes link to their conversation by file name. Repeated,
     because a term that itself sat in brackets leaves "[redacted]" again once the mark is
-    replaced. Brackets the user typed in the title are kept, as they always were."""
+    replaced. Brackets the user typed in the title go too, through sanitize()'s INVALID set."""
     mark = _mark()
     while mark in title:
         title = title.replace(mark, "redacted")

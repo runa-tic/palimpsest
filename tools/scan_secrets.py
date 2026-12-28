@@ -79,6 +79,8 @@ HIGH = [
     ("Telegram bot token",  re.compile(r"(?<![0-9])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")),
     ("Private key block",   re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")),   # BLOCK: PGP armor
     ("Telegram api_hash",   re.compile(r"api_hash['\"\s:=]+[a-f0-9]{32}\b", re.I)),
+    # A signed JWT: base64url header starting {" (eyJ), payload, and signature.
+    ("JWT",                 re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,}")),
 ]
 # Lower-confidence / often-public shapes: report but don't block by default.
 WARN = [

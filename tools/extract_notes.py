@@ -37,7 +37,9 @@ LOCK_DIR = Path(__file__).resolve().parent / "logs"
 EXTRACTED_DIR = VAULT / "State" / "extracted"
 DEFAULT_MODEL = "claude-sonnet-4-6"
 
-INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# [ ] # ^ are legal in file names but break an Obsidian [[wikilink]] to the file: brackets leave
+# links unresolvable, and "#" or "^" reads as a heading or block link.
+INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f\[\]#^]')
 
 PROMPT = """You are mining a saved Claude conversation for a personal knowledge base (a "second brain").
 

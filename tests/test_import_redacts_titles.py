@@ -65,8 +65,11 @@ def main() -> int:
     tr3 = write(v3, "fixture/proj-demo/cccccccc-0000.jsonl", "\n".join(json.dumps(r) for r in rows3) + "\n")
     run(v3, "import_claude.py", "file", str(tr3))
     n3 = list((v3 / "40 Resources" / "Claude Conversations").rglob("*.md"))
-    c.ok(bool(n3) and "[redacted]" not in n3[0].name and " redacted and [4295] in brackets" in n3[0].name,
-         "a term that itself sat in brackets leaves no bracketed mark in the name; the user's own brackets stay (2026-10-06)",
+    # Brackets in filenames break Obsidian [[wikilinks]], so sanitize() strips the user's own
+    # brackets as well as the redaction mark's.
+    c.ok(bool(n3) and "[redacted]" not in n3[0].name and "[" not in n3[0].name and "]" not in n3[0].name
+         and " redacted and 4295 in brackets" in n3[0].name,
+         "a term in brackets leaves no bracketed mark in the name, and user brackets are stripped too",
          str([x.name for x in n3]))
 
     export = [{"name": f"Plans with {TERM}", "created_at": "2026-09-02T09:00:00Z", "uuid": "1234abcd-x",
