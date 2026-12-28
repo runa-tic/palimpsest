@@ -263,7 +263,8 @@ def interview(cfg: dict) -> int:
     print("\n" + "-" * 60)
     print(HOOKS_JSON)
     print("\nThen: git config core.hooksPath tools/githooks   (secret + PII commit guards)")
-    print("And:  python tools/sync.py                        (first run, safe to repeat)\n")
+    print("And:  python tools/sync.py                        (first run, safe to repeat)")
+    print("Antigravity (agy) users: see SETUP.md and tools/agy-hooks.example.json.\n")
     return 0
 
 

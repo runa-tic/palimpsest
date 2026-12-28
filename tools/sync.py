@@ -53,6 +53,7 @@ _ARGS = {
     # end up writing the same day's note on different bases.
     "pull":        ["vault_push.py", "--pull-only"],
     "import":      ["import_claude.py", "code"],
+    "import_agy":  ["import_agy.py", "all"],
     "state":       ["state.py", "probe"],
     "extract":     ["extract_notes.py", "--model", CFG["extraction_model"]],
     "skills":      ["extract_skills.py", "--model", CFG["extraction_model"]],

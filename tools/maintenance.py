@@ -387,12 +387,30 @@ def main():
     else:
         parts.append("## ❌ Broken links\n✅ none\n")
 
+    # Antigravity's per-machine hook file against its reviewed copy (agy_hooks_guard.py).
+    # Reported here because every Claude Code opener prints this summary line, and nothing in
+    # `.agents/hooks.json` can switch that path off.
+    agy_token = ""
+    try:
+        tools_dir = str(Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import agy_hooks_guard
+        agy_token, agy_section = agy_hooks_guard.health_token(VAULT)
+        if agy_section:
+            parts.append(agy_section)
+    except ImportError:
+        pass  # no guard module: report nothing
+    except Exception as e:  # a broken module must not stop Vault Health from being written
+        agy_token = f"agy-hooks=error({type(e).__name__})"
+
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(parts), encoding="utf-8")
     print(f"Wrote {OUT.relative_to(VAULT)}")
     print(f"  inbox={len(inbox)} need-links={len(no_related)} untagged={len(untagged)} "
           f"orphans={len(orphans)} stale={len(stale)} empty={len(empty)} broken={len(broken)} "
-          f"aging={len(dated_old)} memstale={len(mem_stale)}")
+          f"aging={len(dated_old)} memstale={len(mem_stale)}"
+          + (f" {agy_token}" if agy_token else ""))
 
 if __name__ == "__main__":
     main()

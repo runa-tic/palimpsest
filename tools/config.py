@@ -34,6 +34,9 @@ DEFAULTS = {
         # other one has moved past; if it fails, the briefing step is skipped for that run.
         "pull": False,
         "import": True,
+        # Optional batch import of local Antigravity (agy) CLI transcripts (tools/import_agy.py).
+        # OFF by default — enable if you use Antigravity alongside or instead of Claude Code.
+        "import_agy": False,
         "extract": True,
         # OFF by default, and not out of caution. In the vault this came from, the skills
         # proposer burned 32 of one sync's 34 minutes, failed 70 of 99 conversations without
@@ -63,7 +66,7 @@ DEFAULTS = {
         # commit guards are what stand between an unattended commit and a published secret.
         "push": False,
     },
-    "timeouts": {"pull": 200, "state": 120, "import": 180, "extract": 2400, "skills": 2400, "link": 120,
+    "timeouts": {"pull": 200, "state": 120, "import": 180, "import_agy": 180, "extract": 2400, "skills": 2400, "link": 120,
                  "maintenance": 120, "dedupe": 120, "triage": 120, "weekly": 120, "embed": 1800,
                  "briefing": 120, "push": 330},
     # pull/push run vault_push.py, whose worst case is LOCK_WAIT_S 45 + NET_TIMEOUT 120 per network
