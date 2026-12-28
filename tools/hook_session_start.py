@@ -25,6 +25,108 @@ STALE_DAYS = 3
 _START, _END = "<!-- briefing:start -->", "<!-- briefing:end -->"
 BRIEF_BLOCK = re.compile(re.escape(_START) + r"((?:(?!" + re.escape(_START) + r").)*?)" + re.escape(_END), re.DOTALL)
 
+# Claude Code hands a session at most 10,000 characters of a hook's text. Longer text goes to a file,
+# the session gets its first 2,000 characters and nothing asks it to open the rest. Everything below
+# stays under LIMIT.
+LIMIT = 9_500
+TASKS_SHOWN = 8
+TASK_CHARS = 170
+
+
+def _len(s: str) -> int:
+    """Length as Claude Code counts it (UTF-16 units: most emoji are two)."""
+    return len(s.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _clip(s: str, n: int) -> str:
+    return s if len(s) <= n else s[:n].rstrip() + "…"
+
+
+def slim_tasks(lines: list[str], today: str) -> str:
+    """The rolled-over list, cut for the opener: counts, then the tasks a session can act on (a
+    passed date first, then the newest). The whole list stays in the day's note."""
+    tasks = [l[6:].strip() for l in lines if l.startswith("- [ ] ")]
+    if not tasks:
+        return "- *(none)*"
+    def since(t: str) -> str:
+        m = re.search(r"⏰ \*open since (\d{4}-\d{2}-\d{2})\*\s*$", t)
+        return m.group(1) if m else today                     # no mark: younger than a week
+    due = [t for t in tasks if re.search(r"⏰ \*due \S+ passed\*\s*$", t)]
+    rest = sorted((t for t in tasks if t not in due), key=since, reverse=True)
+    old = sum(1 for t in rest if (date.fromisoformat(today) - date.fromisoformat(since(t))).days >= 30)
+    def line(t: str) -> str:
+        m = re.search(r"\s*(⏰ \*[^*]+\*)\s*$", t)
+        text, mark = (t[:m.start()], " " + m.group(1)) if m else (t, "")
+        return "- [ ] " + _clip(text, TASK_CHARS) + mark
+    shown = (due + rest)[:TASKS_SHOWN]
+    head = (f"{len(tasks)} open, {old} of them for 30 days or more: check the ledger before treating an old one "
+            f"as still open. Newest {len(shown)}; all in `Daily/{today}.md`.")
+    return "\n".join([head] + [line(t) for t in shown])
+
+
+def slim_brief(brief: str, today: str) -> list[tuple[str, str]]:
+    """The day's briefing as (heading, text) sections, each short enough for the opener."""
+    parts = re.split(r"(?m)^### ", brief)
+    if len(parts) < 2:
+        lines = [l for l in brief.strip().splitlines() if l.strip()]
+        if not lines:
+            return []
+        if lines[0].startswith("## "):
+            return [(lines[0][3:].strip(), "\n".join(_clip(l, 400) for l in lines[1:]))]
+        return [("Briefing", "\n".join(_clip(l, 400) for l in lines))]
+    out = []
+    for part in parts[1:]:
+        title, _, body = part.partition("\n")
+        lines = [l for l in body.strip().splitlines() if l.strip()]
+        if "Rolled-over tasks" in title:
+            text = slim_tasks(lines, today)
+        elif "Active projects" in title or "Recent conversations" in title:
+            text = " · ".join(l[2:].strip() if l.startswith("- ") else l.strip() for l in lines)
+        else:
+            text = "\n".join(_clip(l, 400) for l in lines)
+        out.append((title.strip(), text))
+    return out
+
+
+# What goes first when the text is too long, by a word of the heading. The ledger and the status
+# lines are never on this list.
+DROP_ORDER = ("Note of the day", "Duplicate notes", "Skill proposals", "Memory freshness",
+              "Recent conversations", "Active projects", "Rolled-over tasks")
+
+
+def compose(head: list[str], state: str, sections: list[tuple[str, str]], today: str, tail: str) -> str:
+    """The opener, never longer than LIMIT. What had to go is named near the top, inside the part a
+    session sees even if the limit is ever lowered: a silent cut hides the very thing that grew."""
+    sections, dropped, cut_state = list(sections), [], False
+    def build() -> str:
+        note = ""
+        if dropped or cut_state:
+            what = (["the end of State (run `tools/state.py show --hot --opener`)"] if cut_state else [])
+            what += [f"{t} (in `Daily/{today}.md`)" for t in dropped]
+            note = "⚠️ **Opener cut to fit:** left out " + ", ".join(what) + ". Find out what grew.\n"
+        body = [f"# 🧠 Brain session — {today}", *([note.rstrip()] if note else []), *[h for h in head if h]]
+        if state:
+            body.append(state)
+        body += [f"### {t}\n{x}" for t, x in sections]
+        body.append(tail)
+        return "\n\n".join(body)
+    for word in DROP_ORDER:
+        if _len(build()) <= LIMIT:
+            break
+        hit = [s for s in sections if word in s[0]]
+        for s in hit:
+            sections.remove(s)
+            dropped.append(s[0])
+    while _len(build()) > LIMIT and sections:
+        dropped.append(sections.pop()[0])
+    while _len(build()) > LIMIT and len(state) > 201:
+        cut_state = True
+        state = state[:max(200, len(state) - max(200, _len(build()) - LIMIT))].rstrip() + "…"
+    text = build()
+    while _len(text) > LIMIT:                                 # the status lines alone: cannot happen, but never overrun
+        text = text[:len(text) - max(1, _len(text) - LIMIT)]
+    return text
+
 sys.path.insert(0, str(TOOLS))
 import config as cfgmod
 
@@ -174,24 +276,31 @@ def main():
     if m:
         health = m.group(1).strip()
 
-    ctx = f"# 🧠 Brain session — {today}\n"
+    head = []
     if config_problem:
-        ctx += f"\n**Config:** ⚠️ {config_problem} — running on defaults (pull/push/state OFF)\n"
+        head.append(f"**Config:** ⚠️ {config_problem} — running on defaults (pull/push/state OFF)")
     if health:
-        ctx += f"\n**Vault health:** {health}  (details: [[Vault Health]])\n"
+        head.append(f"**Vault health:** {health}  (details: [[Vault Health]])")
+    for line_fn in (sync_line, lambda: pull):
+        try:
+            line = line_fn()
+            if line:
+                head.append(line)
+        except Exception:
+            pass  # the opener must never break on its own status lines
     try:
-        ctx += f"\n{sync_line()}\n"
-        if pull:
-            ctx += f"\n{pull}\n"
-        sb = state_block()
-        if sb:
-            ctx += f"\n{sb}\n"
+        state = state_block()
     except Exception:
-        pass  # the opener must never break on its own status line
-    if brief:
-        ctx += f"\n{brief}\n"
-    ctx += ("\n*(You are this vault's brain. Open with a brief status drawn from the above, "
-            "then help. Recall from notes and cite [[them]]; capture durable insights as you go.)*")
+        state = ""
+    try:
+        sections = slim_brief(brief, today) if brief else []
+    except Exception as e:
+        sections = [("🌅 Briefing", f"⚠️ could not be shortened ({type(e).__name__}): read `Daily/{today}.md`")]
+    tail = ("*(You are this vault's brain. Open with a brief status drawn from the above, "
+            "then help. Recall from notes and cite [[them]]; capture durable insights as you go."
+            + (" Values above are cut short: `tools/state.py show <entity> <attr>` gives one whole." if state else "")
+            + ")*")
+    ctx = compose(head, state, sections, today, tail)
 
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "SessionStart",

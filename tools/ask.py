@@ -12,7 +12,7 @@ Usage (from vault root):
 No API key needed; uses your Claude Code login.
 """
 from __future__ import annotations
-import sys, re, math, argparse, importlib.util
+import sys, os, re, math, json, argparse, importlib.util, shutil, subprocess
 from pathlib import Path
 from datetime import datetime
 
@@ -201,11 +201,51 @@ def rerank(q: str, ranked: list[Path], text_of: dict[str, str], spans: dict[str,
 
 STATE_UNREADABLE = "### STATE (ledger could not be read"
 
+# Room for the ledger in one prompt, shared by the entities a question names. Uncapped, one
+# entity with hundreds of long facts can eat the prompt's whole context budget and crowd out
+# every note.
+STATE_BUDGET = 24_000
+STATE_VALUE_CHARS = 300     # a fact that is there for its attribute or its date
+STATE_MATCH_CHARS = 1_500   # a fact that shares words with the question
+
+
+def fit_facts(q: str, facts: list[tuple[str, str, str, str, str]], std: int, room: int) -> tuple[list[str], int]:
+    """The lines of one entity that fit in `room`, and how many were left out. `facts` holds (head, attr,
+    value, tail, flags) with the `std` standing attributes first and the rest newest first. Standing and
+    flagged facts come first, then those that share the question's rarer words, then the newest."""
+    def words(s: str) -> set[str]:
+        return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in tokens(s.replace("_", " "))}
+    have = [(words(attr), words(value)) for _, attr, value, _, _ in facts]
+    hits = []
+    for names, body in have:
+        s = 0.0
+        for w in words(q):
+            if w in names or w in body:
+                n = sum(1 for a, b in have if w in a or w in b)
+                s += math.log(1 + len(have) / n) * (2 if w in names else 1)
+        hits.append(s)
+    first = [i for i, f in enumerate(facts) if i < std or f[4]]
+    rest = sorted((i for i in range(len(facts)) if i not in first), key=lambda i: -hits[i])   # ties stay newest first
+    out, used = [], 0
+    for i in first + rest:
+        head, _, value, tail, flags = facts[i]
+        limit = STATE_MATCH_CHARS if hits[i] else STATE_VALUE_CHARS
+        value = " ".join(value.split())
+        if len(value) > limit:
+            value = f"{value[:limit].rstrip()}… [+{len(value) - limit} chars]"
+        line = f"{head}{value}{tail}{flags}"
+        if used + len(line) + 1 > room:
+            break
+        out.append(line)
+        used += len(line) + 1
+    return out, len(facts) - len(out)
+
 
 def state_context(q: str) -> tuple[str, list[str]]:
     """State-first hop. If the question names a registered State-ledger entity (or alias), prepend
     the ledger's current facts for it — dated, sourced — so "where does X run" is answered from
-    State/facts.jsonl before any note is searched. Prose that restates state rots; the ledger folds."""
+    State/facts.jsonl before any note is searched. Prose that restates state rots; the ledger folds.
+    Facts that do not fit in STATE_BUDGET are chosen by fit_facts, and the block says so."""
     try:
         import importlib.util as _iu
         spec = _iu.spec_from_file_location("state", Path(__file__).resolve().parent / "state.py")
@@ -218,7 +258,11 @@ def state_context(q: str) -> tuple[str, list[str]]:
         for name, eid in sorted(alias.items(), key=lambda kv: -len(kv[0])):
             if len(name) < 3 or eid in hits:
                 continue
-            if re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", ql):
+            # An entity with "require_dot": true in State/entities.json has an id that is also an
+            # everyday word; match its id only as "<id>.<attr>" while its aliases still match normally.
+            require_dot = bool(ents.get(eid, {}).get("require_dot")) and name == eid.lower().lstrip("@")
+            end = r"\.[a-z0-9_]" if require_dot else r"(?![\w-])"
+            if re.search(r"(?<![\w-])" + re.escape(name) + end, ql):
                 hits.append(eid)
         if not hits:
             return "", []
@@ -234,11 +278,15 @@ def state_context(q: str) -> tuple[str, list[str]]:
             # 2026-10-06).
             lines.append(f"- {st.damaged(bad)}. Say that the ledger is damaged, and give every value "
                          "below as possibly out of date, not as the current one.")
-        for eid in hits[:6]:
+        room = STATE_BUDGET - sum(len(s) + 1 for s in lines)
+        for n, eid in enumerate(hits[:6]):
+            share = room // (len(hits[:6]) - n)     # what a small entity leaves over goes to the next one
             recs = cur.get(eid, {})
             if not recs:
                 lines.append(f"- {eid}: no facts recorded")
+                room -= len(lines[-1]) + 1
                 continue
+            facts_ = []
             for attr, rec in sorted(recs.items(), key=lambda kv: st.attr_order(kv[0])):
                 # The same warnings `state.py show` prints: this block tells the model to prefer the
                 # ledger over prose, so a stale or contested value must not arrive looking settled.
@@ -252,8 +300,19 @@ def state_context(q: str) -> tuple[str, list[str]]:
                 if (rec.get("valid_from") or "") > st.iso(st.utcnow()):
                     flags += (f"  ⚠️ FUTURE-DATED: valid from {rec.get('valid_from')}, not yet; it "
                               "outranks every observation until then")
-                lines.append(f"- {eid}.{attr} = {st.render_value(rec)}  ({rec.get('kind')}, "
-                             f"{st.when_str(rec, eid, attr, obs)}; source: {st.src_str(rec) or 'n/a'}){flags}")
+                facts_.append((f"- {eid}.{attr} = ", attr, st.render_value(rec), f"  ({rec.get('kind')}, "
+                               f"{st.when_str(rec, eid, attr, obs)}; source: {st.src_str(rec) or 'n/a'})", flags))
+            block = [h + v + t + fl for h, _, v, t, fl in facts_]
+            if sum(len(b) + 1 for b in block) > share:
+                std = sum(1 for f in facts_ if f[1] in st.ATTR_ORDER)      # attr_order put them first
+                facts_[std:] = sorted(facts_[std:], key=lambda f: recs[f[1]].get("valid_from") or "", reverse=True)
+                block, left = fit_facts(q, facts_, std, share - 260)
+                if left:
+                    block.append(f"- {eid}: {left} more facts did not fit here and long values are cut, so a fact "
+                                 f"missing above may still exist: say so instead of 'not recorded'. "
+                                 f"All names: `python tools/state.py show {eid}`.")
+            lines += block
+            room -= sum(len(b) + 1 for b in block)
         return "\n".join(lines) + "\n", hits
     except Exception as e:
         # Silence here read as "no ledger", and the model answered a where/status question from
@@ -264,6 +323,84 @@ def state_context(q: str) -> tuple[str, list[str]]:
                 "about is unknown: flag every where-does-X-run / status / flag answer as unverified, "
                 "say the State ledger could not be read, and do not present a note's prose as the "
                 "current value)\n"), []
+
+
+PACKAGE = "sentence_transformers"
+EMBED_PREFERRED = "intfloat/multilingual-e5-base"
+EMBED_FALLBACK = "intfloat/multilingual-e5-small"
+EMBED_READY = 0.95
+EMBED_CHUNK_CHARS = 1100
+
+
+def _manifest_coverage(model_name: str, files: list[Path]) -> float:
+    """Share of `files` already in `model_name`'s saved index, read with stdlib only so an
+    outer Python lacking numpy can still decide whether to re-exec under PALIMPSEST_EMBED_PYTHON."""
+    slug = re.sub(r"[^a-z0-9]+", "-", model_name.lower()).strip("-")
+    try:
+        man = VAULT / "tools" / "cache" / f"embed-{slug}" / "manifest.json"
+        m = json.loads(man.read_text(encoding="utf-8"))
+        if m.get("model") != model_name or m.get("chunk_chars") != EMBED_CHUNK_CHARS:
+            return 0.0
+        have = m.get("files", {})
+    except Exception:
+        return 0.0
+    if not files:
+        return 1.0
+    root = VAULT.resolve()
+    def _rel(p: Path) -> str | None:
+        try:
+            return p.resolve().relative_to(root).as_posix()
+        except ValueError:
+            return None
+    return sum(1 for p in files if _rel(p) in have) / len(files)
+
+
+def python_with_package() -> str | None:
+    """Another installed Python that has the search package, or None. PALIMPSEST_EMBED_PYTHON names one.
+
+    The default `python` on PATH can move to a newer interpreter after a system upgrade while the
+    search package stays installed in an earlier minor version, silently dropping queries to
+    keyword search."""
+    named = os.environ.get("PALIMPSEST_EMBED_PYTHON")
+    for name in ([named] if named else [f"python3.{v}" for v in range(20, 9, -1)]):
+        exe = shutil.which(name)
+        if not exe or os.path.realpath(exe) == os.path.realpath(sys.executable):
+            continue
+        try:
+            probe = f"import importlib.util, sys; sys.exit(importlib.util.find_spec({PACKAGE!r}) is None)"
+            if subprocess.run([exe, "-c", probe], capture_output=True, timeout=20).returncode == 0:
+                return exe
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+def rerun_with_package() -> None:
+    """Run this same question under the Python that has the search package, and exit with its code.
+    Returns, for keyword search, when there is none or when its index is not ready: answering would
+    first embed everything missing, which can take a long time in the middle of a question."""
+    if os.environ.get("PALIMPSEST_ASK_RERUN"):
+        return
+    exe = python_with_package()
+    if not exe:
+        return
+    try:
+        files = gather()
+        pinned = os.environ.get("BRAIN_EMBED_MODEL")
+        models = (pinned,) if pinned else (EMBED_PREFERRED, EMBED_FALLBACK)
+        have = max(_manifest_coverage(m, files) for m in models)
+    except Exception as e:
+        print(f"embed: index not readable ({type(e).__name__})", file=sys.stderr)
+        return
+    if have < EMBED_READY:
+        print(f"embed: the search index covers {have:.0%} of the vault, so this is keyword search only. "
+              f"Build it with `{Path(exe).name} tools/embed.py` (resumable).",
+              file=sys.stderr)
+        os.environ["PALIMPSEST_ASK_RERUN"] = "not-ready"
+        return
+    sys.stdout.flush()
+    sys.exit(subprocess.run([exe, str(Path(__file__).resolve()), *sys.argv[1:]],
+                            env={**os.environ, "PALIMPSEST_ASK_RERUN": "1"}).returncode)
 
 def main():
     ap = argparse.ArgumentParser(description="Ask your second brain.")
@@ -285,17 +422,20 @@ def main():
                     help="print the ranked sources and stop — no model call (for checking retrieval)")
     args = ap.parse_args()
 
+    if args.mode != "lexical" and importlib.util.find_spec(PACKAGE) is None:
+        rerun_with_package()
     q = " ".join(args.question)
     state_ctx, _ = state_context(q)
     corpus = load_corpus()
     text_of = {f.resolve().as_posix().lower(): txt for f, txt in corpus}
     spans: dict[str, tuple[int, int]] = {}
     reranked = False
-    if args.mode != "lexical" and importlib.util.find_spec("sentence_transformers") is None:
+    if args.mode != "lexical" and importlib.util.find_spec(PACKAGE) is None:
         # Embeddings are opt-in: torch plus sentence-transformers is a gigabyte-class install and
         # everything else here runs on numpy. Without it, answer anyway.
-        print("embed: sentence-transformers is not installed, so this is keyword search only. "
-              "Opt in with `pip install sentence-transformers`.", file=sys.stderr)
+        if os.environ.get("PALIMPSEST_ASK_RERUN") != "not-ready":
+            print("embed: sentence-transformers is not installed, so this is keyword search only. "
+                  "Opt in with `pip install sentence-transformers`.", file=sys.stderr)
         args.mode = "lexical"
     if args.mode != "lexical":
         try:

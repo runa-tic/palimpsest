@@ -27,7 +27,7 @@ Files (State/ at the vault root):
 
 Usage:
   state.py add <entity> <attr> <value> [--kind decided|asserted] [--since WHEN [--future]] [--source S ...] [--by WHO] [--note N]
-  state.py show [<entity-or-alias>] [--history] [--json]
+  state.py show [<entity-or-alias>] [<attr>...] [--full] [--history] [--json]   # attr takes wildcards
   state.py show --hot [--opener]            # what the session opener prints
   state.py fold                             # regenerate Register.md + current.json
   state.py probe [--only sync,git,<name>] [--force]
@@ -66,6 +66,7 @@ recorded and the throttle stays open: a laptop's DNS outage is not a fact about 
 """
 from __future__ import annotations
 import sys, os, re, json, hashlib, argparse, subprocess, socket, stat, tempfile
+import contextlib, fnmatch, io
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -453,6 +454,25 @@ def src_str(rec: dict) -> str:
     return ", ".join(s) if isinstance(s, list) else str(s)
 
 
+_STEMS: set[str] | None = None
+
+
+def md_src(rec: dict) -> str:
+    # Sources are free text: "[[2026-11-13]]" names a note, "[[session status check]]"
+    # is a session label that was never one. Rendered verbatim, labels made the Register a
+    # large source of broken links. Keep the brackets only on a target Obsidian can open;
+    # the words of a label survive as plain text.
+    global _STEMS
+    if _STEMS is None:
+        _STEMS = {p.stem for p in VAULT.rglob("*.md")
+                  if not any(part.startswith(".") or part == "node_modules" for part in p.relative_to(VAULT).parts)}
+        _STEMS.add("State Register")
+    def keep(m):
+        t = m.group(1).split("|")[0].split("#")[0].strip()
+        return m.group(0) if t in _STEMS else m.group(1)
+    return re.sub(r"\[\[([^\[\]]+)\]\]", keep, src_str(rec))
+
+
 def render_value(rec: dict) -> str:
     v = rec.get("value")
     return "∅ (retracted)" if v is None else str(v)
@@ -477,8 +497,23 @@ def when_str(rec: dict, eid: str, attr: str, obs: dict) -> str:
     return f"since {day(rec.get('valid_from'))}"
 
 
-ATTR_ORDER = ["host", "role", "decision", "status", "active", "gate", "ref", "enabled", "armed",
-              "present", "scheduler", "remote", "url", "location", "path"]
+ATTR_ORDER = ["host", "hosts", "role", "decision", "status", "active", "gate", "restarts", "ref",
+              "deployed_ref", "enabled", "armed", "present", "scheduler", "loops", "remote",
+              "boot_time", "url", "location", "path"]
+
+# Claude Code passes a session at most 10,000 characters of a hook's text; anything longer goes to a
+# file and the session sees the first 2,000. Cap opener values so one verbose entity cannot push
+# the rest of the opener out of sight.
+OPENER_VALUE_CHARS = 200
+# A tool result is cut at about 30,000 characters; show switches to a compact view past this budget.
+SHOW_BUDGET = 24_000
+SHOW_VALUE_CHARS = 200
+
+
+def clip(value: str, n: int) -> str:
+    """The value on one line, at most n characters of it, saying how much was left out."""
+    v = " ".join(str(value).split())
+    return v if len(v) <= n else f"{v[:n].rstrip()}… [+{len(v) - n} chars]"
 
 
 def attr_order(attr: str):
@@ -486,12 +521,14 @@ def attr_order(attr: str):
 
 
 def write_outputs(cur: dict, facts: list[dict], kinds: dict, ents: dict, bad: int = 0) -> None:
+    global _STEMS
+    _STEMS = None
     STATE.mkdir(parents=True, exist_ok=True)
     obs = load_observed()
     now = utcnow()
     CURRENT.write_text(json.dumps({"generated": iso(now), "machine": MACHINE, "facts": len(facts),
                                    "current": cur}, indent=1, ensure_ascii=False), encoding="utf-8")
-    lines = ["---", "type: dashboard", "tags:", "  - state", "---",
+    lines = ["---", "type: dashboard", "aliases:", "  - State Register", "tags:", "  - state", "---",
              "# 🧾 State Register",
              f"*Generated {local(iso(now))} local ({iso(now)}) on `{MACHINE}` by `tools/state.py fold` "
              f"from `State/facts.jsonl` ({len(facts)} facts, {len(cur)} entities with facts). "
@@ -506,7 +543,7 @@ def write_outputs(cur: dict, facts: list[dict], kinds: dict, ents: dict, bad: in
             flag = " ⚠️ stale" if is_stale(rec, eid, attr, kinds, ents, obs) else ""
             conf = " ⚠️ conflict" if rec.get("conflicts") else ""
             lines.append(f"| **{eid}** | {attr} | {render_value(rec)}{flag}{conf} | {when_str(rec, eid, attr, obs)} "
-                         f"| {rec.get('kind')} | {src_str(rec)} |")
+                         f"| {rec.get('kind')} | {md_src(rec)} |")
     lines.append("")
     by_kind: dict[str, list[str]] = {}
     for eid, d in ents.items():
@@ -526,7 +563,7 @@ def write_outputs(cur: dict, facts: list[dict], kinds: dict, ents: dict, bad: in
                 conf = " ⚠️ conflict" if rec.get("conflicts") else ""
                 sup = f" · supersedes {len(rec['superseded'])}" if rec.get("superseded") else ""
                 lines.append(f"  - `{attr}` = {render_value(rec)}{flag}{conf} — {when_str(rec, eid, attr, obs)}, "
-                             f"{rec.get('kind')} by {rec.get('by')}{sup}" + (f" — {src_str(rec)}" if src_str(rec) else "")
+                             f"{rec.get('kind')} by {rec.get('by')}{sup}" + (f" — {md_src(rec)}" if src_str(rec) else "")
                              + (f" — *{rec['note']}*" if rec.get("note") else ""))
     unknown = sorted({f["entity"] for f in facts if f.get("entity") not in ents})
     if unknown:
@@ -572,13 +609,25 @@ def opener_block(cur: dict, kinds: dict, ents: dict, bad: int = 0) -> str:
             out.append(f"- **{eid}** — no facts yet")
             continue
         parts = []
-        wanted = d.get("opener")  # registry may pin which attributes the opener shows, in order
-        items = [(a, recs[a]) for a in wanted if a in recs] if wanted else sorted(recs.items(), key=lambda kv: attr_order(kv[0]))
+        # The registry may pin which attributes the opener shows, in order. Without a pin it shows the
+        # standing ones (ATTR_ORDER) and counts the rest: an entity that collects hundreds of dated
+        # facts must not push every other one out of the session's sight.
+        wanted = d.get("opener") or ATTR_ORDER
+        items = [(a, recs[a]) for a in wanted if a in recs]
+        shown = {a for a, _ in items}
         for attr, rec in items:
             flag = " ⚠️ stale" if is_stale(rec, eid, attr, kinds, ents, obs) else ""
             conf = " ⚠️ conflict" if rec.get("conflicts") else ""
             flag += " ⏰ overdue" if (eid, attr) in late else ""
-            parts.append(f"{attr}: {render_value(rec)}{flag}{conf} ({when_str(rec, eid, attr, obs)})")
+            parts.append(f"{attr}: {clip(render_value(rec), OPENER_VALUE_CHARS)}{flag}{conf} "
+                         f"({when_str(rec, eid, attr, obs)})")
+        hidden = [a for a in recs if a not in shown]
+        # A warning on an attribute that is not shown still has to be seen: name it.
+        warn = [f"{a} ⚠️ conflict" for a in sorted(hidden) if recs[a].get("conflicts")]
+        warn += [f"{a} ⏰ overdue" for a in sorted(hidden) if (eid, a) in late]
+        parts += warn[:5]
+        if hidden:
+            parts.append(f"+{len(hidden)} more: `state.py show {eid}`")
         line = f"- **{eid}** — " + " · ".join(parts)
         if eid == "station":
             holder = (recs.get("active") or {}).get("value")
@@ -602,9 +651,12 @@ def cmd_show(args):
     if bad and not args.json:
         print(damaged(bad) + "\n")
     if args.hot:
-        for eid, d in ents.items():
-            if d.get("hot"):
+        hot = [e for e, d in ents.items() if d.get("hot")]
+        for eid in hot:
+            if args.full or args.history or args.json:
                 show_entity(eid, cur, facts, ents, kinds, args.history, args.json, bad)
+            else:
+                show_fitting(eid, cur, facts, ents, kinds, bad, SHOW_BUDGET // max(len(hot), 1))
         return
     if not args.entity:
         print(f"{len(facts)} facts, {len(cur)} entities with facts, {len(ents)} registered. "
@@ -616,7 +668,75 @@ def cmd_show(args):
     if not eid:
         print(f"unknown entity {args.entity!r}. Known ids: {', '.join(sorted(ents)) or '(none registered)'}")
         sys.exit(2)
+    if args.attr:
+        have = cur.get(eid, {})
+        picked = {a: r for a, r in have.items() if any(fnmatch.fnmatchcase(a, w) for w in args.attr)}
+        if not picked:
+            near = sorted(a for a in have if any(w.strip("*") in a for w in args.attr))
+            print(f"{eid} has no attribute matching {' '.join(args.attr)}."
+                  + (f" Close: {', '.join(near[:20])}" if near else f" `state.py show {eid}` lists them."))
+            sys.exit(2)
+        cur = {**cur, eid: picked}
+        facts = [f for f in facts if f.get("entity") != eid or f.get("attr") in picked]
+    elif not (args.full or args.history or args.json):
+        show_fitting(eid, cur, facts, ents, kinds, bad, SHOW_BUDGET)
+        return
     show_entity(eid, cur, facts, ents, kinds, args.history, args.json, bad)
+
+
+def show_fitting(eid: str, cur: dict, facts: list[dict], ents: dict, kinds: dict, bad: int, budget: int) -> None:
+    """The entity in full when that fits the budget, its short view when it does not."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        show_entity(eid, cur, facts, ents, kinds, False, False, bad)
+    if len(buf.getvalue()) > budget:
+        show_compact(eid, cur, ents, kinds, len(buf.getvalue()), budget)
+    else:
+        sys.stdout.write(buf.getvalue())
+
+
+def show_compact(eid: str, cur: dict, ents: dict, kinds: dict, full_chars: int, budget: int) -> None:
+    """An entity whose facts do not fit in one tool result: the standing attributes, then the newest
+    ones, each on one line with its value cut; the rest by name and date. Says what it left out."""
+    obs = load_observed()
+    recs = cur.get(eid, {})
+    notice = (f"⚠️ SHORT VIEW of {eid}: {len(recs)} facts, {full_chars // 1000} KB in full, so values are cut and "
+              f"older facts are listed by name only. Whole value: `state.py show {eid} <attr>` (wildcards work); "
+              f"everything: `--full`. A search in this view misses what was cut.")
+    # On stderr too: piped into grep, the line above is filtered out and a miss would read as "no such fact".
+    print(notice, file=sys.stderr)
+    print(notice)
+    d = ents.get(eid, {})
+    print(f"{eid}  [{d.get('kind', '?')}]" + (f"  {clip(d['desc'], 200)}" if d.get("desc") else ""))
+    std = [a for a in ATTR_ORDER if a in recs]
+    rest = sorted((a for a in recs if a not in std),
+                  key=lambda a: (recs[a].get("valid_from") or "", recs[a].get("t") or ""), reverse=True)
+    # A flagged fact is never left to the name-only tail.
+    late = {a for e, a, _, _ in overdue({eid: recs})}
+    def flags(a: str) -> str:
+        r = recs[a]
+        return ((" ⚠️ STALE" if is_stale(r, eid, a, kinds, ents, obs) else "")
+                + (" ⚠️ CONFLICT" if r.get("conflicts") else "") + (" ⏰ OVERDUE" if a in late else ""))
+    order = std + [a for a in rest if flags(a)] + [a for a in rest if not flags(a)]
+    tail = {a: f"{a} ({day(recs[a].get('valid_from'))})" for a in order}
+    # The names get at most a third of the room; past that the newest of them and a count.
+    left = min(sum(len(t) + 2 for t in tail.values()), budget // 3)
+    used = len(notice) + 400
+    for i, a in enumerate(order):
+        line = (f"  {a} = {clip(render_value(recs[a]), SHOW_VALUE_CHARS)}{flags(a)}  "
+                f"({when_str(recs[a], eid, a, obs)} · id {recs[a].get('id')})")
+        if used + len(line) + 1 + left > budget and not (a in std or flags(a)):
+            names, room = [], max(budget - used, 300) - 60
+            for x in order[i:]:
+                room -= len(tail[x]) + 2
+                if room < 0:
+                    break
+                names.append(tail[x])
+            more = len(order) - i - len(names)
+            print(f"  older, {len(order) - i} by name: " + ", ".join(names) + (f", … and {more} more" if more else ""))
+            return
+        print(line)
+        used += len(line) + 1
 
 
 def show_entity(eid: str, cur: dict, facts: list[dict], ents: dict, kinds: dict, history: bool, as_json: bool,
@@ -1132,7 +1252,10 @@ def main():
     a.set_defaults(fn=cmd_add)
 
     s = sub.add_parser("show", help="current facts for an entity, or --hot")
-    s.add_argument("entity", nargs="?"); s.add_argument("--history", action="store_true")
+    s.add_argument("entity", nargs="?")
+    s.add_argument("attr", nargs="*", help="only these attributes, whole (wildcards work: 'deploy*')")
+    s.add_argument("--history", action="store_true")
+    s.add_argument("--full", action="store_true", help="every value whole, however long")
     s.add_argument("--json", action="store_true"); s.add_argument("--hot", action="store_true")
     s.add_argument("--opener", action="store_true", help="markdown block for the session opener")
     s.set_defaults(fn=cmd_show)
