@@ -945,7 +945,7 @@ def probe_git() -> tuple[list[tuple[str, str, str]], dict]:
     try:
         from vault_push import CODE
     except Exception:
-        CODE = ["tools", ".claude", "CLAUDE.md", ".gitignore", ".gitattributes"]
+        CODE = ["tools", ".claude", ".agents", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", ".gitattributes"]
     try:
         # quotePath off: the default wrote a non-ASCII path into the shared ledger as octal escapes.
         p = subprocess.run(["git", "-c", "core.quotePath=false", "status", "-sb", "--porcelain", "--", *CODE], cwd=str(VAULT),

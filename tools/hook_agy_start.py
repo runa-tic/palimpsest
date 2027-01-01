@@ -394,26 +394,30 @@ def gemini_rules_warning_line(
     warn_bytes: int = GEMINI_RULES_WARN_BYTES,
     cap_bytes: int = GEMINI_RULES_CAP_BYTES,
 ) -> str:
-    """Warn in the AGY opener when expanded GEMINI.md approaches or exceeds AGY's 24 KB cap."""
-    gp = vault_root / "GEMINI.md"
-    if not gp.is_file():
+    """Warn in the AGY opener when expanded AGENTS.md or GEMINI.md approaches or exceeds AGY's 24 KB per-file cap."""
+    warnings: list[str] = []
+    for name in ("AGENTS.md", "GEMINI.md"):
+        rp = vault_root / name
+        if not rp.is_file():
+            continue
+        try:
+            size_b = measure_expanded_rules_bytes(rp)
+        except Exception as e:
+            _log_error("gemini_rules_size", e)
+            continue
+        if size_b > cap_bytes:
+            warnings.append(
+                f"`{name}` {size_b:,} B exceeds Antigravity's {cap_bytes:,} B cap "
+                f"(+{size_b - cap_bytes:,} B will be truncated from its tail)"
+            )
+        elif size_b >= warn_bytes:
+            warnings.append(
+                f"`{name}` {size_b:,} B / {cap_bytes:,} B cap "
+                f"({cap_bytes - size_b:,} B headroom before its tail is truncated)"
+            )
+    if not warnings:
         return ""
-    try:
-        size_b = measure_expanded_rules_bytes(gp)
-    except Exception as e:
-        _log_error("gemini_rules_size", e)
-        return ""
-    if size_b > cap_bytes:
-        return (
-            f"**GEMINI.md rules size:** ⚠️ {size_b:,} B exceeds Antigravity's {cap_bytes:,} B cap "
-            f"(+{size_b - cap_bytes:,} B will be truncated from the tail of `CLAUDE.md`)"
-        )
-    if size_b >= warn_bytes:
-        return (
-            f"**GEMINI.md rules size:** ⚠️ {size_b:,} B / {cap_bytes:,} B cap "
-            f"({cap_bytes - size_b:,} B headroom before tail of `CLAUDE.md` is truncated)"
-        )
-    return ""
+    return "**AGY rules size:** ⚠️ " + "; ".join(warnings)
 
 
 def _hook_file_line() -> str:

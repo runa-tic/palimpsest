@@ -737,6 +737,73 @@ def check_hook_agy_start(c: Checks) -> None:
         f"rc={rl.returncode} got={got!r} err={rl.stderr}",
     )
 
+    # gemini_rules_warning_line(): checks both AGENTS.md and GEMINI.md and names the offending file.
+    rules_driver = UTF8_STDIO + (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, 'tools')\n"
+        "import hook_agy_start as hs\n"
+        "base = Path(sys.argv[1])\n"
+        "out = {}\n"
+        "# (a) both under warn_bytes -> empty string\n"
+        "d_ok = base / 'ok'; d_ok.mkdir()\n"
+        "(d_ok / 'AGENTS.md').write_text('a' * 100, encoding='utf-8')\n"
+        "(d_ok / 'GEMINI.md').write_text('g' * 100, encoding='utf-8')\n"
+        "out['clean'] = hs.gemini_rules_warning_line(d_ok, warn_bytes=200, cap_bytes=300)\n"
+        "# (b1) AGENTS.md over warn_bytes (under cap_bytes) -> warns naming AGENTS.md\n"
+        "d_aw = base / 'agents_warn'; d_aw.mkdir()\n"
+        "(d_aw / 'AGENTS.md').write_text('a' * 250, encoding='utf-8')\n"
+        "(d_aw / 'GEMINI.md').write_text('g' * 50, encoding='utf-8')\n"
+        "out['agents_warn'] = hs.gemini_rules_warning_line(d_aw, warn_bytes=200, cap_bytes=300)\n"
+        "# (b2) AGENTS.md over cap_bytes -> warns naming AGENTS.md\n"
+        "d_ac = base / 'agents_cap'; d_ac.mkdir()\n"
+        "(d_ac / 'AGENTS.md').write_text('a' * 350, encoding='utf-8')\n"
+        "(d_ac / 'GEMINI.md').write_text('g' * 50, encoding='utf-8')\n"
+        "out['agents_cap'] = hs.gemini_rules_warning_line(d_ac, warn_bytes=200, cap_bytes=300)\n"
+        "# (c) GEMINI.md over cap_bytes -> warns naming GEMINI.md, never hardcoding CLAUDE.md\n"
+        "d_gc = base / 'gemini_cap'; d_gc.mkdir()\n"
+        "(d_gc / 'AGENTS.md').write_text('a' * 50, encoding='utf-8')\n"
+        "(d_gc / 'GEMINI.md').write_text('g' * 350, encoding='utf-8')\n"
+        "out['gemini_cap'] = hs.gemini_rules_warning_line(d_gc, warn_bytes=200, cap_bytes=300)\n"
+        "print(json.dumps(out))\n"
+    )
+    rules_dir = tempdir("palimpsest-rules-size-")
+    rr = subprocess.run(
+        [sys.executable, "-c", rules_driver, str(rules_dir)],
+        cwd=v,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    rgot = json.loads(rr.stdout) if rr.returncode == 0 and rr.stdout.strip() else {}
+    c.ok(
+        rr.returncode == 0 and rgot.get("clean") == "",
+        "hook_agy_start: gemini_rules_warning_line returns empty string when AGENTS.md and GEMINI.md are under warn_bytes",
+        f"rc={rr.returncode} got={rgot!r} err={rr.stderr}",
+    )
+    c.ok(
+        "AGENTS.md" in rgot.get("agents_warn", "")
+        and "CLAUDE.md" not in rgot.get("agents_warn", "")
+        and "GEMINI.md" not in rgot.get("agents_warn", ""),
+        "hook_agy_start: gemini_rules_warning_line warns on AGENTS.md over warn_bytes and names AGENTS.md",
+        f"got={rgot.get('agents_warn')!r}",
+    )
+    c.ok(
+        "AGENTS.md" in rgot.get("agents_cap", "")
+        and "exceeds" in rgot.get("agents_cap", "")
+        and "CLAUDE.md" not in rgot.get("agents_cap", ""),
+        "hook_agy_start: gemini_rules_warning_line warns on AGENTS.md over cap_bytes and names AGENTS.md",
+        f"got={rgot.get('agents_cap')!r}",
+    )
+    c.ok(
+        "GEMINI.md" in rgot.get("gemini_cap", "")
+        and "exceeds" in rgot.get("gemini_cap", "")
+        and "CLAUDE.md" not in rgot.get("gemini_cap", ""),
+        "hook_agy_start: gemini_rules_warning_line warns on GEMINI.md over cap_bytes and names GEMINI.md (not CLAUDE.md)",
+        f"got={rgot.get('gemini_cap')!r}",
+    )
+
 
 # ---------- 4. agy_hooks_guard.py + maintenance.py ----------
 
@@ -845,6 +912,19 @@ def check_hooks_guard_and_maintenance(c: Checks) -> None:
         g_unr.get("state") == "unreadable" and g_unr.get("token") == "agy-hooks=unreadable",
         "agy_hooks_guard: unreadable verdict when hooks.json exceeds 64 KiB cap",
         str(g_unr),
+    )
+
+    # maintenance.py skips GEMINI.md in skip_src so example wikilinks are not flagged as broken.
+    v_skip = make_vault()
+    write(v_skip, "GEMINI.md", "# Antigravity Harness Mapping\nSee [[nonexistent-example]] for syntax.\n")
+    r_mskip = run(v_skip, "maintenance.py", env=no_mem)
+    vh_skip = (v_skip / "Reviews" / "Vault Health.md").read_text(encoding="utf-8")
+    c.ok(
+        r_mskip.returncode == 0
+        and "broken=0" in r_mskip.stdout
+        and "nonexistent-example" not in vh_skip,
+        "maintenance.py: skips GEMINI.md in skip_src so example wikilinks are not reported as broken",
+        f"stdout={r_mskip.stdout!r}\nvh={vh_skip[:400]!r}",
     )
 
 

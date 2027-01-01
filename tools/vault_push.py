@@ -62,7 +62,7 @@ PER_MACHINE = ["Reviews/Vault Health.md"]
 KEEP_OUT = [f":(exclude){p}" for p in PER_MACHINE]
 CODE_HINT = "tools"
 # Committed only with --code (the commit guards still run): tools and the root config files.
-CODE = ["tools", ".claude", "CLAUDE.md", ".gitignore", ".gitattributes"]
+CODE = ["tools", ".claude", ".agents", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", ".gitattributes"]
 NET_TIMEOUT = int(os.environ.get("VAULT_PUSH_NET_TIMEOUT", "120"))  # seconds for anything that talks to the remote
 # A caller that kills this process loses the rebase-abort and lock release in its finally block,
 # so every caller must allow LOCK_WAIT_S + NET_TIMEOUT (+ a push) or pass tighter budgets here.

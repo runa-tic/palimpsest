@@ -129,7 +129,7 @@ def main():
     # illustrate link syntax, and carry TRUNCATED titles from reports. The 2026-07-31 merge plan
     # alone contributed 7 phantom "broken links" (`[[wikilinks]]`, `[[title]]`, ellipsised names)
     # that no reader could ever fix, because the targets were never meant to be notes.
-    skip_src = {"Home", "START HERE", "CLAUDE", "AGENTS", "Vault Health"}
+    skip_src = {"Home", "START HERE", "CLAUDE", "AGENTS", "GEMINI", "Vault Health"}
     def scannable(p):
         parts = rel_parts(p)
         return ("Templates" not in parts and "Claude Conversations" not in parts
