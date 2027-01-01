@@ -1,8 +1,11 @@
 # Palimpsest — first-run setup
 
-> Read this only when `palimpsest.json` is absent from the vault root. `CLAUDE.md` points here
+> Read this only when `palimpsest.json` is absent from the vault root. `AGENTS.md` points here
 > so the onboarding does not sit in every session's context forever — it is a one-time event,
-> and it was 47% of that file.
+> and it was 47% of that file. `AGENTS.md` is the shared operating contract (read natively by
+> Antigravity, Codex, OpenCode, and Cursor; loaded via `@AGENTS.md` in `CLAUDE.md` for Claude
+> Code, and alongside `GEMINI.md` in Antigravity — avoiding Git symlinks, which Windows checks
+> out as plain text without Developer Mode).
 
 ## The setup interview
 
@@ -136,8 +139,10 @@ Only if they work the vault from more than one machine, or want the agent to kno
 
 ## Optional: Antigravity (`agy`) integration
 
-Only if you also open this vault in Antigravity (`agy`). `GEMINI.md` and
-`.agents/rules/hook-guard.md` ship ready to use; local hooks are opt-in and configured per machine.
+Only if you also open this vault in Antigravity (`agy`). Antigravity loads `AGENTS.md` natively
+alongside `GEMINI.md` (so `GEMINI.md` stays a thin harness mapping with no `@[AGENTS.md]`
+include, avoiding double-loading). `AGENTS.md`, `GEMINI.md`, and `.agents/rules/hook-guard.md`
+ship ready to use; local hooks are opt-in and configured per machine.
 
 - **Register local hooks:** copy `tools/agy-hooks.example.json` to `.agents/hooks.json` (and
   adjust the Python path if needed). `.agents/hooks.json` is gitignored so each machine chooses

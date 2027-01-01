@@ -6,8 +6,8 @@
 </h1>
 
 <p align="center">
-  <em>Conversations in, atomic notes out — a self-distilling Obsidian vault for Claude Code and
-  Antigravity, and several months of notes on everything that went wrong building it.</em>
+  <em>Conversations in, atomic notes out — a self-distilling Obsidian vault for Claude Code,
+  Antigravity, and other <code>AGENTS.md</code>-aware agents, plus several months of notes on everything that went wrong building it.</em>
 </p>
 
 <p align="center">
@@ -32,10 +32,12 @@ of content and its nearest siblings, proposes reusable **skills** — "when X, d
 into a review queue, regenerates a vault-health report, flags likely duplicate notes, writes a
 weekly review, and refreshes the daily briefing. A `SessionStart` hook feeds that briefing back
 in, so the next session opens already knowing what is stale, what rolled over, and what you
-were last working on. Antigravity (`agy`) is supported alongside Claude Code as a second harness
-sharing the same vault, transcript format, State ledger, and retrieval/RLM stack: `GEMINI.md` maps
-the operating protocol, per-machine hooks (`hook_agy_start.py`, `hook_agy_stop.py`) mirror session
-open and live turn recording, and `import_agy.py` backfills transcripts when enabled.
+were last working on. `AGENTS.md` holds the shared operating contract so multiple harnesses
+(Claude Code via a thin `@AGENTS.md` shim in `CLAUDE.md`, Antigravity via native `AGENTS.md`
+loading alongside `GEMINI.md`, plus Codex, OpenCode, and Cursor) share the same vault rules
+without Git symlinks (which Windows checks out as plain text without Developer Mode).
+Antigravity (`agy`) also ships per-machine hooks (`hook_agy_start.py`, `hook_agy_stop.py`) for
+session open and live turn recording, and `import_agy.py` backfills transcripts when enabled.
 
 Two ways to ask it things. `ask.py` ranks every note twice — by keyword overlap and by a local
 multilingual embedding model — fuses the two rankings by rank position, feeds the best handful
@@ -131,8 +133,9 @@ What took months was learning which of the obvious designs are wrong. Those are 
 
 ## Quickstart
 
-The clone is a working vault. `CLAUDE.md` and `.claude/settings.json` ship configured, so
-opening a Claude Code session in it walks you through setup on the first turn.
+The clone is a working vault. `AGENTS.md` holds the shared operating contract, and `CLAUDE.md`,
+`.claude/settings.json`, and `GEMINI.md` ship configured, so opening a Claude Code, Antigravity,
+or other `AGENTS.md`-aware session in it walks you through setup on the first turn.
 
 ```bash
 git clone <this repo> && cd palimpsest
@@ -217,11 +220,14 @@ drift, `ask.py`, `embed.py` and `rlm.py`/`rlm_worker.py` retrieve (`bench_retrie
 first two), `state.py` keeps the State ledger, `vault_push.py` backs up and syncs machines,
 and `redact.py`, `scan_secrets.py` and `scan_pii.py`
 keep private strings out of git — in file names as well as contents. `tests/` holds
-regression scripts that need only the standard library and git, plus numpy for the three that drive embed.py (test_embed_pick_model.py, test_review_0930_retrieval.py, test_review_1002_embed.py; test_ask_rerank.py runs only with sentence-transformers installed and skips otherwise); most build throwaway git vaults, and none calls claude. `templates/` holds the note schemas. `CLAUDE.md` is
-the operating protocol — the part that makes an agent behave like the vault's brain rather
-than a chatbot standing next to it (with `SETUP.md` holding the one-time onboarding, so it costs no
-context once configured). For Antigravity, `GEMINI.md` maps that contract and
-`.agents/rules/hook-guard.md` keeps agents off the per-machine hook config.
+regression scripts that need only the standard library and git, plus numpy for the three that drive embed.py (test_embed_pick_model.py, test_review_0930_retrieval.py, test_review_1002_embed.py; test_ask_rerank.py runs only with sentence-transformers installed and skips otherwise); most build throwaway git vaults, and none calls claude. `templates/` holds the note schemas. `AGENTS.md` is the canonical operating protocol — the part that makes an agent behave like the
+vault's brain rather than a chatbot standing next to it (with `SETUP.md` holding the one-time
+onboarding, so it costs no context once configured). It is read natively by Antigravity, Codex,
+OpenCode, and Cursor; `CLAUDE.md` is a thin Claude Code shim (`@AGENTS.md` plus Claude Code
+notes), and `GEMINI.md` is a thin Antigravity mapping loaded alongside `AGENTS.md` (with no
+`@[AGENTS.md]` include that would double-load, and no Git symlinks since Windows checks them out
+as text files). `.agents/rules/hook-guard.md` keeps agents off Antigravity's per-machine hook
+config.
 
 ## Limitations, honestly
 
